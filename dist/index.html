@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#11131a">
-  <meta name="description" content="Track sales, expenses, and profit for your vape shop.">
+  <meta name="description" content="Track sales, expenses, inventory, and profit for your vape shop.">
   <title>Vape Tracker</title>
   <link rel="stylesheet" href="styles.css">
   <script src="ledger.js" defer></script>
@@ -21,6 +21,8 @@
       <p class="nav-heading">Workspace</p>
       <a href="#dashboard" data-page="dashboard"><span data-icon="dashboard"></span>Dashboard</a>
       <a href="#transactions" data-page="transactions"><span data-icon="arrows"></span>Transactions</a>
+      <a href="#expenses" data-page="expenses"><span data-icon="expense"></span>Expenses</a>
+      <a href="#inventory" data-page="inventory"><span data-icon="package"></span>Inventory</a>
       <a href="#calculator" data-page="calculator"><span data-icon="calculator"></span>Profit Calculator</a>
       <a href="#summary" data-page="summary"><span data-icon="report"></span>Income Summary</a>
     </nav>
@@ -69,6 +71,20 @@
       <div class="dialog-actions">
         <button type="button" class="button secondary" data-action="close">Cancel</button>
         <button type="submit" class="button primary" id="transaction-submit">Save sale</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="inventory-dialog" aria-labelledby="inventory-title">
+    <form id="inventory-form">
+      <div class="dialog-heading">
+        <div><h2 id="inventory-title">Add product</h2><p id="inventory-description"></p></div>
+        <button type="button" class="icon-button" data-action="close" aria-label="Close"><span data-icon="close"></span></button>
+      </div>
+      <div class="form-fields" id="inventory-fields"></div>
+      <p class="form-error" id="inventory-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" data-action="close">Cancel</button>
+        <button type="submit" class="button primary" id="inventory-submit">Save product</button>
       </div>
     </form>
   </dialog>

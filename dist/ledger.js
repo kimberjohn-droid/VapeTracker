@@ -15,6 +15,34 @@ const Ledger = (() => {
     style: "percent", maximumFractionDigits: 1
   });
   const dayLength = 86_400_000;
+  const expenseCategories = Object.freeze({
+    rent: "Rent",
+    utilities: "Utilities",
+    delivery: "Delivery",
+    supplies: "Supplies and packaging",
+    fees: "Service fees",
+    marketing: "Marketing",
+    other: "Other",
+    uncategorized: "Uncategorized"
+  });
+
+  function expenseCategory(record) {
+    return Object.hasOwn(expenseCategories, record.category) ? record.category : "uncategorized";
+  }
+
+  function quantitiesSold(records, excludeId) {
+    const quantities = new Map();
+    for (const record of records) {
+      if (record.type === "sale" && record.productId && record.id !== excludeId) {
+        quantities.set(record.productId, (quantities.get(record.productId) ?? 0) + record.quantity);
+      }
+    }
+    return quantities;
+  }
+
+  function stockOnHand(product, quantities) {
+    return product.stockReceived - (quantities.get(product.id) ?? 0);
+  }
 
   function today() {
     const parts = Object.fromEntries(dateFormat.formatToParts(new Date()).map(({ type, value }) => [type, value]));
@@ -120,6 +148,7 @@ const Ledger = (() => {
   }
 
   function sampleRecords(end = today()) {
+    const categories = { "Packaging supplies": "supplies", "Local delivery": "delivery", "Shop utilities": "utilities" };
     const sample = [
       [6, "Pod starter kit", 3, 590, 330, 45],
       [5, "Refill pack", 5, 250, 135, 0],
@@ -136,7 +165,7 @@ const Ledger = (() => {
     ];
     return sample.map(([offset, name, quantity, price, cost, fees], index) => {
       const details = { id: `sample-${index}`, date: offsetDay(end, -offset), name };
-      if (price === undefined) return { ...details, type: "expense", amount: quantity * 100 };
+      if (price === undefined) return { ...details, type: "expense", amount: quantity * 100, category: categories[name] };
       return { ...details, type: "sale", quantity, unitPrice: price * 100, unitCost: cost * 100, fees: fees * 100 };
     });
   }
@@ -153,5 +182,8 @@ const Ledger = (() => {
     return [headings, ...rows].map(row => row.map(quote).join(",")).join("\r\n");
   }
 
-  return { today, offsetDay, prettyDate, money, percent, parseCents, saleAmounts, recordAmounts, totals, bounds, inRange, buckets, sampleRecords, csv };
+  return {
+    today, offsetDay, prettyDate, money, percent, parseCents, saleAmounts, recordAmounts, totals,
+    bounds, inRange, buckets, sampleRecords, csv, expenseCategories, expenseCategory, quantitiesSold, stockOnHand
+  };
 })();

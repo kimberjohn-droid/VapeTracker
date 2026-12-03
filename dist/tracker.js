@@ -26,20 +26,28 @@
   const pages = {
     dashboard: ["Dashboard", "See how your shop is doing at a glance."],
     transactions: ["Transactions", "Record and manage your sales and expenses."],
+    expenses: ["Expenses", "Track what the shop spends and see where the money goes."],
+    inventory: ["Inventory", "Check stock, restock products, and record sales from inventory."],
     calculator: ["Profit Calculator", "Check what you’ll earn on a sale before you record it."],
     summary: ["Income Summary", "Review what came in, what went out, and what you earned."]
   };
   const periods = { 7: "Last 7 days", 30: "Last 30 days", month: "This month", "last-month": "Last month", all: "All time" };
   const storageKey = "vape-tracker-ledger-v1";
   const quantityLimit = 10_000;
+  const stockLimit = 1_000_000;
   const moneyLimit = 1_000_000;
   const byId = id => document.getElementById(id);
-  const { money, percent } = Ledger;
+  const { money, percent, expenseCategories, expenseCategory } = Ledger;
   const content = byId("page-content");
   const saleDialog = byId("transaction-dialog");
   const saleForm = byId("transaction-form");
+  const inventoryDialog = byId("inventory-dialog");
+  const inventoryForm = byId("inventory-form");
   const confirmDialog = byId("delete-dialog");
   const calculator = { quantity: "1", unitPrice: "", unitCost: "", fees: "" };
+  const expenseFilter = { query: "", category: "all" };
+  const inventoryFilter = { query: "", status: "all" };
+  const stockLabels = { in: "In stock", low: "Low stock", out: "Out of stock" };
 
   let page = "dashboard";
   let range = "7";
@@ -47,10 +55,13 @@
   let typeFilter = "all";
   let ledger;
   let draft;
+  let inventoryDraft;
   let deleteId;
   let chartObserver;
   let toastTimer;
   let storing = false;
+
+  class LedgerChangeError extends Error {}
 
   function escape(value) {
     return String(value).replace(/[&<>"']/g, character => ({
@@ -73,8 +84,11 @@
 
   function readLedger() {
     const value = JSON.parse(localStorage.getItem(storageKey));
-    if (value !== null && !Array.isArray(value.records)) throw new Error("Invalid ledger");
-    return value;
+    if (value === null) return null;
+    if (!Array.isArray(value.records) || (value.products !== undefined && !Array.isArray(value.products))) {
+      throw new Error("Invalid ledger");
+    }
+    return { ...value, products: value.products ?? [] };
   }
 
   function loadLedger() {
@@ -88,10 +102,10 @@
     }
   }
 
-  async function updateRecords(change) {
+  async function updateLedger(change) {
     const update = () => {
-      const latest = readLedger();
-      const next = { records: change(latest?.records ?? []) };
+      const latest = readLedger() ?? { records: [], products: [] };
+      const next = { ...latest, ...change(latest) };
       localStorage.setItem(storageKey, JSON.stringify(next));
       ledger = next;
       byId("storage-banner").hidden = true;
@@ -115,6 +129,17 @@
     return ledger === null ? Ledger.sampleRecords() : ledger?.records ?? [];
   }
 
+  function stockItems(excludeSaleId) {
+    const sold = Ledger.quantitiesSold(ledger?.records ?? [], excludeSaleId);
+    return (ledger?.products ?? [])
+      .map(product => ({ ...product, onHand: Ledger.stockOnHand(product, sold) }))
+      .sort((first, second) => first.name.localeCompare(second.name));
+  }
+
+  function newId() {
+    return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  }
+
   function selectedPeriod() {
     const all = records();
     const dates = Ledger.bounds(range, all);
@@ -135,6 +160,16 @@
 
   function action(label, name, graphic, style = "secondary") {
     return `<button type="button" class="button ${style}" data-action="${name}">${icon(graphic)}${label}</button>`;
+  }
+
+  function options(choices, selected) {
+    return Object.entries(choices).map(([value, label]) =>
+      `<option value="${escape(value)}"${value === selected ? " selected" : ""}>${escape(label)}</option>`
+    ).join("");
+  }
+
+  function searchBox(id, label, placeholder, value) {
+    return `<label class="search-control">${icon("search")}<input id="${id}" type="search" aria-label="${label}" placeholder="${placeholder}" value="${escape(value)}"></label>`;
   }
 
   function tone(value) {
@@ -191,6 +226,15 @@
     return `<div class="empty"><strong>No transactions in this period</strong><p>Choose a different date range or record a sale or expense.</p>${action("New sale", "sale", "plus", "primary")}</div>`;
   }
 
+  function transactionActions(record) {
+    const id = escape(record.id);
+    const name = escape(record.name);
+    return `<td class="row-actions">
+      <button type="button" class="icon-button" data-action="edit" data-id="${id}" aria-label="Edit ${name}" title="Edit">${icon("edit")}</button>
+      <button type="button" class="icon-button delete" data-action="delete" data-id="${id}" aria-label="Delete ${name}" title="Delete">${icon("delete")}</button>
+    </td>`;
+  }
+
   function transactionTable(entries, full = false) {
     if (!entries.length) return emptyTable(full && (query !== "" || typeFilter !== "all"));
     const showActions = full && ledger !== null;
@@ -203,16 +247,13 @@
         <td><div class="name-cell">
           <span class="transaction-icon ${record.type}">${icon(record.type)}</span>
           <div><strong title="${escape(record.name)}">${escape(record.name)}</strong>
-          ${expense ? "" : `<small>${record.quantity} ${record.quantity === 1 ? "unit" : "units"}</small>`}</div>
+          <small>${expense ? expenseCategories[expenseCategory(record)] : `${record.quantity} ${record.quantity === 1 ? "unit" : "units"}`}</small></div>
         </div></td>
         <td>${Ledger.prettyDate(record.date)}</td>
         <td><span class="pill ${record.type}">${label}</span></td>
         <td class="number">${money(cash)}</td>
         <td class="number ${tone(amounts.net)}">${money(amounts.net)}</td>
-        ${showActions ? `<td class="row-actions">
-          <button type="button" class="icon-button" data-action="edit" data-id="${escape(record.id)}" aria-label="Edit ${escape(record.name)}" title="Edit">${icon("edit")}</button>
-          <button type="button" class="icon-button delete" data-action="delete" data-id="${escape(record.id)}" aria-label="Delete ${escape(record.name)}" title="Delete">${icon("delete")}</button>
-        </td>` : ""}
+        ${showActions ? transactionActions(record) : ""}
       </tr>`;
     }).join("");
     return `<div class="table-scroll" role="region" aria-label="Transaction table" tabindex="0"><table>
@@ -325,7 +366,7 @@
     content.innerHTML = `<section class="panel">
       <div class="panel-header"><div><h2>Transaction history</h2><p id="transaction-count" aria-live="polite"></p></div></div>
       <div class="transaction-tools">
-        <label class="search-control">${icon("search")}<input id="search" type="search" aria-label="Search transactions" placeholder="Search by description" value="${escape(query)}"></label>
+        ${searchBox("search", "Search transactions", "Search by description", query)}
         <select id="transaction-type" aria-label="Transaction type">
           <option value="all">All types</option><option value="sale">Sales</option><option value="expense">Expenses</option>
         </select>
@@ -334,6 +375,137 @@
     </section>`;
     byId("transaction-type").value = typeFilter;
     renderTransactionResults();
+  }
+
+  function renderExpenseResults() {
+    const search = expenseFilter.query.trim().toLowerCase();
+    const matches = sorted(selectedPeriod().entries.filter(record =>
+      record.type === "expense" && record.name.toLowerCase().includes(search)
+      && (expenseFilter.category === "all" || expenseCategory(record) === expenseFilter.category)
+    ));
+    const results = byId("expense-results");
+    const showActions = ledger !== null;
+    if (matches.length) {
+      const rows = matches.map(record => `<tr>
+        <td><div class="name-cell"><span class="transaction-icon expense">${icon("expense")}</span><strong title="${escape(record.name)}">${escape(record.name)}</strong></div></td>
+        <td data-label="Category">${expenseCategories[expenseCategory(record)]}</td>
+        <td data-label="Date">${Ledger.prettyDate(record.date)}</td>
+        <td class="number" data-label="Amount">${money(record.amount)}</td>
+        ${showActions ? transactionActions(record) : ""}
+      </tr>`).join("");
+      results.innerHTML = `<div class="table-scroll" role="region" aria-label="Expense table" tabindex="0"><table>
+        <thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Date</th><th scope="col" class="number">Amount</th>${showActions ? '<th scope="col" class="number">Actions</th>' : ""}</tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+    } else {
+      results.innerHTML = '<div class="empty"><strong>No matching expenses</strong><p>Change your filters or add an expense.</p></div>';
+    }
+    byId("expense-count").textContent = `${matches.length} ${matches.length === 1 ? "expense" : "expenses"}`;
+    hydrateIcons(results);
+  }
+
+  function expenses(period) {
+    const categories = new Map();
+    let operating = 0;
+    let fees = 0;
+    for (const record of period.entries) {
+      if (record.type === "expense") {
+        const category = expenseCategory(record);
+        categories.set(category, (categories.get(category) ?? 0) + record.amount);
+        operating += record.amount;
+      } else {
+        fees += record.fees;
+      }
+    }
+    const categoryRows = [...categories.entries()].sort((first, second) => second[1] - first[1])
+      .map(([category, amount]) => line(expenseCategories[category], money(amount))).join("");
+    content.innerHTML = `<section class="metrics three" aria-label="Expense totals">
+      ${metric("Total expenses", money(operating + fees), "expense", "Operating expenses and sale fees", "featured")}
+      ${metric("Operating expenses", money(operating), "store", "Expenses you recorded", "blue")}
+      ${metric("Sale fees", money(fees), "sale", "Other costs recorded with sales", "amber")}
+    </section>
+    <div class="dashboard-grid expenses-grid">
+      <section class="panel standalone-table">
+        <div class="panel-header"><div><h2>Expense history</h2><p id="expense-count" aria-live="polite"></p></div></div>
+        <div class="transaction-tools">
+          ${searchBox("expense-search", "Search expenses", "Search expenses", expenseFilter.query)}
+          <select id="expense-category" aria-label="Filter by expense category">${options({ all: "All categories", ...expenseCategories }, expenseFilter.category)}</select>
+        </div>
+        <div id="expense-results"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-header"><div><h2>Expenses by category</h2><p>${displayRange(period.dates)}</p></div></div>
+        <div class="panel-content">${categoryRows ? `<dl class="breakdown">${categoryRows}</dl>` : '<p class="store-summary">No operating expenses in this period.</p>'}</div>
+      </section>
+    </div>`;
+    renderExpenseResults();
+  }
+
+  function stockStatus(product) {
+    if (product.onHand === 0) return "out";
+    return product.onHand <= product.reorderLevel ? "low" : "in";
+  }
+
+  function renderInventoryResults(items = stockItems()) {
+    const search = inventoryFilter.query.trim().toLowerCase();
+    const matches = items.filter(product =>
+      product.name.toLowerCase().includes(search)
+      && (inventoryFilter.status === "all" || stockStatus(product) === inventoryFilter.status)
+    );
+    const results = byId("inventory-results");
+    if (!matches.length) {
+      results.innerHTML = items.length
+        ? '<div class="empty"><strong>No matching products</strong><p>Try another search or stock status.</p></div>'
+        : `<div class="empty"><strong>No products yet</strong><p>Add a product to track stock and record sales from it.</p>${action("Add product", "new-product", "plus", "primary")}</div>`;
+    } else {
+      const rows = matches.map(product => {
+        const id = escape(product.id);
+        const name = escape(product.name);
+        const status = stockStatus(product);
+        return `<tr>
+          <td><div class="name-cell"><span class="transaction-icon">${icon("package")}</span><div>
+            <strong title="${name}">${name}</strong>
+            <small>Low at ${product.reorderLevel.toLocaleString("en-PH")} or fewer</small>
+          </div></div></td>
+          <td class="number" data-label="Units on hand"><strong>${product.onHand.toLocaleString("en-PH")}</strong></td>
+          <td data-label="Status"><span class="pill ${status === "low" ? "expense" : status}">${stockLabels[status]}</span></td>
+          <td class="number" data-label="Unit cost">${money(product.unitCost)}</td>
+          <td class="number" data-label="Selling price">${money(product.unitPrice)}</td>
+          <td class="row-actions">
+            <button type="button" class="button secondary small" data-action="adjust-stock" data-id="${id}" aria-label="Update stock for ${name}">Update stock</button>
+            <button type="button" class="button small" data-action="sell-product" data-id="${id}" aria-label="Sell ${name}" ${status === "out" ? "disabled" : ""}>Sell</button>
+            <button type="button" class="icon-button" data-action="edit-product" data-id="${id}" aria-label="Edit ${name}" title="Edit product">${icon("edit")}</button>
+          </td>
+        </tr>`;
+      }).join("");
+      results.innerHTML = `<div class="table-scroll" role="region" aria-label="Inventory table" tabindex="0"><table>
+        <thead><tr><th scope="col">Product</th><th scope="col" class="number">In stock</th><th scope="col">Status</th><th scope="col" class="number">Unit cost</th><th scope="col" class="number">Selling price</th><th scope="col" class="number">Actions</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+    }
+    byId("inventory-count").textContent = `${matches.length} ${matches.length === 1 ? "product" : "products"}`;
+    hydrateIcons(results);
+  }
+
+  function inventory() {
+    const items = stockItems();
+    const units = items.reduce((sum, product) => sum + product.onHand, 0);
+    const out = items.filter(product => stockStatus(product) === "out").length;
+    const low = items.filter(product => stockStatus(product) === "low").length;
+    content.innerHTML = `<section class="metrics three" aria-label="Inventory totals">
+      ${metric("Products", items.length.toLocaleString("en-PH"), "package", "Tracked products", "blue")}
+      ${metric("Units on hand", units.toLocaleString("en-PH"), "store", "Across all products")}
+      ${metric("Need restocking", (out + low).toLocaleString("en-PH"), "info", `${out} out of stock · ${low} low`, "amber")}
+    </section>
+    <section class="panel standalone-table">
+      <div class="panel-header"><div><h2>Product inventory</h2><p id="inventory-count" aria-live="polite"></p></div></div>
+      <div class="transaction-tools">
+        ${searchBox("inventory-search", "Search products", "Search products", inventoryFilter.query)}
+        <select id="inventory-status" aria-label="Filter by stock status">${options({ all: "All stock levels", ...stockLabels }, inventoryFilter.status)}</select>
+      </div>
+      <div id="inventory-results"></div>
+    </section>`;
+    renderInventoryResults(items);
   }
 
   function summary(period) {
@@ -360,6 +532,14 @@
 
   function field(name, label, attributes, value = "", wide = false) {
     return `<label class="field ${wide ? "wide" : ""}">${label}<input name="${name}" ${attributes} value="${escape(value)}"></label>`;
+  }
+
+  function selectField(name, label, choices, value, wide = false) {
+    return `<label class="field ${wide ? "wide" : ""}">${label}<select name="${name}">${options(choices, value)}</select></label>`;
+  }
+
+  function stockField(name, label, value, wide = false) {
+    return field(name, label, `type="number" inputmode="numeric" min="0" max="${stockLimit}" step="1" required`, value, wide);
   }
 
   function amountField(name, label, value, required = true) {
@@ -425,12 +605,22 @@
       if (link.dataset.page === page) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    byId("demo-banner").hidden = ledger !== null || page === "calculator";
-    const actions = page === "calculator" ? "" : rangeSelector();
-    const extra = { dashboard: action("Add expense", "expense", "expense"), transactions: action("Add expense", "expense", "expense"), summary: action("Export CSV", "export", "download") };
+    const hasPeriod = page !== "calculator" && page !== "inventory";
+    byId("demo-banner").hidden = ledger !== null || !hasPeriod;
+    const actions = hasPeriod ? rangeSelector() : "";
+    const addExpense = action("Add expense", "expense", "expense");
+    const extra = {
+      dashboard: addExpense,
+      transactions: addExpense,
+      expenses: action("Add expense", "expense", "plus", "primary"),
+      inventory: action("Add product", "new-product", "plus", "primary"),
+      summary: action("Export CSV", "export", "download")
+    };
     byId("page-actions").innerHTML = actions + (extra[page] ?? "");
     if (page === "dashboard") dashboard(selectedPeriod());
     if (page === "transactions") transactions();
+    if (page === "expenses") expenses(selectedPeriod());
+    if (page === "inventory") inventory();
     if (page === "calculator") calculatorView();
     if (page === "summary") summary(selectedPeriod());
     hydrateIcons(document);
@@ -443,35 +633,64 @@
   }
 
   function openTransaction(type, existing, preset = {}) {
-    draft = { type, id: existing?.id };
+    draft = { type, id: existing?.id, fromCalculator: preset.unitPrice !== undefined };
     const isSale = type === "sale";
     const kind = isSale ? "sale" : "expense";
     const date = Ledger.today();
+    const products = isSale ? stockItems(existing?.id) : [];
+    const selected = products.find(product => product.id === (existing?.productId ?? preset.productId));
+    const choices = Object.fromEntries([
+      ["", "Manual sale"], ...products.map(product => [product.id, product.name])
+    ]);
     const details = existing
       ? { quantity: existing.quantity, unitPrice: existing.unitPrice / 100, unitCost: existing.unitCost / 100, fees: existing.fees / 100 }
-      : { quantity: "1", ...preset };
+      : { quantity: "1", unitPrice: selected ? selected.unitPrice / 100 : "", unitCost: selected ? selected.unitCost / 100 : "", ...preset };
     byId("transaction-title").textContent = existing ? `Edit ${kind}` : isSale ? "New sale" : "Add expense";
     byId("transaction-description").textContent = isSale
       ? "Enter what you sold, the price, and what it cost you."
       : "Record a shop expense such as delivery, packaging, or rent.";
     byId("transaction-submit").textContent = existing ? "Save changes" : `Save ${kind}`;
-    byId("transaction-fields").innerHTML = `${field("name", isSale ? "Product name" : "Expense description",
-      `type="text" maxlength="100" required placeholder="${isSale ? "e.g. Pod starter kit" : "e.g. Local delivery"}"`, existing?.name, true)}
+    byId("transaction-fields").innerHTML = `
+      ${products.length ? selectField("productId", "Inventory product", choices, selected?.id ?? "", true) : ""}
+      ${field("name", isSale ? "Product name" : "Expense description",
+        `type="text" maxlength="100" required ${selected ? "readonly" : ""} placeholder="${isSale ? "e.g. Pod starter kit" : "e.g. Local delivery"}"`,
+        existing?.name ?? selected?.name, true)}
       ${field("date", "Date", `type="date" required max="${date}"`, existing?.date ?? date, isSale)}
-      ${isSale ? saleFields(details) : amountField("amount", "Expense amount (PHP)", existing ? existing.amount / 100 : "")}`;
+      ${isSale ? saleFields(details) : `
+        ${amountField("amount", "Expense amount (PHP)", existing ? existing.amount / 100 : "")}
+        ${selectField("category", "Category", expenseCategories, expenseCategory(existing ?? {}), true)}`}`;
     byId("transaction-error").hidden = true;
     salePreview();
     saleDialog.showModal();
-    saleForm.elements.namedItem("name").focus();
+    saleForm.elements.namedItem(selected ? "quantity" : "name").focus();
+  }
+
+  function selectSaleProduct() {
+    const fields = saleForm.elements;
+    const selected = stockItems(draft.id).find(product => product.id === fields.namedItem("productId").value);
+    const name = fields.namedItem("name");
+    name.readOnly = Boolean(selected);
+    if (selected) {
+      name.value = selected.name;
+      if (!draft.fromCalculator) {
+        fields.namedItem("unitPrice").value = selected.unitPrice / 100;
+        fields.namedItem("unitCost").value = selected.unitCost / 100;
+      }
+    }
+    byId("transaction-error").hidden = true;
+    salePreview();
   }
 
   function salePreview() {
     const preview = byId("transaction-preview");
     const values = draft.type === "sale" ? saleValues(saleForm) : null;
-    preview.hidden = values === null;
-    if (!values) return;
-    const { income, net } = Ledger.saleAmounts(values.quantity, values.unitPrice, values.unitCost, values.fees);
-    preview.innerHTML = `<span>Sale income <strong>${money(income)}</strong></span><span>Net profit <strong class="${tone(net)}">${money(net)}</strong></span>`;
+    const productId = saleForm.elements.namedItem("productId")?.value;
+    const selected = productId && stockItems(draft.id).find(product => product.id === productId);
+    preview.hidden = !values && !selected;
+    const total = values && Ledger.saleAmounts(values.quantity, values.unitPrice, values.unitCost, values.fees);
+    preview.innerHTML = `
+      ${selected ? `<span class="${values?.quantity > selected.onHand ? "negative" : ""}"><strong>${selected.onHand.toLocaleString("en-PH")}</strong> available for this sale</span>` : ""}
+      ${total ? `<span>Sale income <strong>${money(total.income)}</strong></span><span>Net profit <strong class="${tone(total.net)}">${money(total.net)}</strong></span>` : ""}`;
   }
 
   function formError(message) {
@@ -489,25 +708,131 @@
     const { type, id } = draft;
     if (!name) return formError("Enter a description.");
     if (date > Ledger.today()) return formError("Choose today or an earlier date.");
-    const details = type === "sale" ? saleValues(saleForm) : { amount: Ledger.parseCents(data.get("amount")) };
+    const productId = data.get("productId");
+    const details = type === "sale" ? saleValues(saleForm) : {
+      amount: Ledger.parseCents(data.get("amount")),
+      category: expenseCategory({ category: data.get("category") })
+    };
     if (!details || (type === "expense" && !(details.amount > 0))) {
       return formError(type === "expense" ? "Enter an expense amount greater than zero." : "Check the quantity and enter valid amounts.");
     }
-    const entry = { id: id ?? (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`), type, name, date, ...details };
+    const entry = { id: id ?? newId(), type, name, date, ...details };
+    if (productId) entry.productId = productId;
     storing = true;
     try {
-      await updateRecords(existing => {
-        if (id && !existing.some(record => record.id === id)) throw new Error("missing-record");
-        return id ? existing.map(record => record.id === id ? entry : record) : [...existing, entry];
+      await updateLedger(latest => {
+        if (id && !latest.records.some(record => record.id === id)) {
+          throw new LedgerChangeError("This transaction was deleted in another tab.");
+        }
+        if (productId) {
+          const product = latest.products.find(item => item.id === productId);
+          if (!product) throw new LedgerChangeError("This product is no longer in inventory.");
+          const available = Ledger.stockOnHand(product, Ledger.quantitiesSold(latest.records, id));
+          if (entry.quantity > available) {
+            throw new LedgerChangeError(`Only ${available.toLocaleString("en-PH")} units are available for this sale.`);
+          }
+        }
+        const records = id ? latest.records.map(record => record.id === id ? entry : record) : [...latest.records, entry];
+        return { records };
       });
       saleDialog.close();
       render();
       const outside = !Ledger.inRange([entry], selectedPeriod().dates).length;
       const message = type === "sale" ? "Sale saved." : "Expense saved.";
-      flash(outside && page !== "calculator" ? `${message} Its date is outside the selected period.` : message);
+      flash(outside && page !== "calculator" && page !== "inventory" ? `${message} Its date is outside the selected period.` : message);
     } catch (error) {
-      const alreadyDeleted = error.message === "missing-record";
-      formError(alreadyDeleted ? "This transaction was deleted in another tab." : "Couldn’t save the transaction. Check this browser’s storage settings.");
+      formError(error instanceof LedgerChangeError ? error.message : "Couldn’t save the transaction. Check this browser’s storage settings.");
+    } finally {
+      storing = false;
+    }
+  });
+
+  function openInventoryForm(mode, product) {
+    inventoryDraft = { mode, id: product?.id, initialOnHand: product?.onHand };
+    const adjust = mode === "stock";
+    byId("inventory-title").textContent = adjust ? "Update stock" : product ? "Edit product" : "Add product";
+    byId("inventory-description").textContent = adjust
+      ? `${product.name} · ${product.onHand.toLocaleString("en-PH")} units on hand`
+      : "Set the product’s default prices and low-stock threshold.";
+    byId("inventory-submit").textContent = adjust ? "Save stock" : "Save product";
+    byId("inventory-fields").innerHTML = adjust ? `
+      ${selectField("mode", "Update type", { add: "Add received units", count: "Set stock count" }, "add", true)}
+      ${stockField("stock", "Units", "", true)}`
+      : `${field("name", "Product name", 'type="text" maxlength="100" required placeholder="e.g. Pod starter kit"', product?.name, true)}
+        ${amountField("unitCost", "Default unit cost (PHP)", product ? product.unitCost / 100 : "")}
+        ${amountField("unitPrice", "Default selling price (PHP)", product ? product.unitPrice / 100 : "")}
+        ${product ? "" : stockField("stock", "Opening stock", 0)}
+        ${stockField("reorderLevel", "Low-stock threshold", product?.reorderLevel ?? 3)}`;
+    byId("inventory-error").hidden = true;
+    inventoryDialog.showModal();
+    inventoryForm.elements.namedItem(adjust ? "stock" : "name").focus();
+  }
+
+  function inventoryFormError(message) {
+    const error = byId("inventory-error");
+    error.textContent = message;
+    error.hidden = false;
+  }
+
+  function stockInput(data, fieldName) {
+    const value = data.get(fieldName);
+    if (!value?.trim()) return NaN;
+    const quantity = Number(value);
+    return Number.isInteger(quantity) && quantity >= 0 && quantity <= stockLimit ? quantity : NaN;
+  }
+
+  function nextStock(product, records, data, initialOnHand) {
+    const sold = Ledger.quantitiesSold(records);
+    const onHand = Ledger.stockOnHand(product, sold);
+    const quantity = stockInput(data, "stock");
+    const counting = data.get("mode") === "count";
+    if (!Number.isFinite(quantity) || (!counting && quantity === 0)) {
+      throw new LedgerChangeError(counting ? "Enter the number of units you counted." : "Enter the number of units received.");
+    }
+    if (counting && onHand !== initialOnHand) {
+      throw new LedgerChangeError("Stock changed while this form was open. Close it and check the current count before updating.");
+    }
+    const next = counting ? quantity : onHand + quantity;
+    if (next > stockLimit) {
+      throw new LedgerChangeError(`Stock can have up to ${stockLimit.toLocaleString("en-PH")} units.`);
+    }
+    return { ...product, stockReceived: next + (sold.get(product.id) ?? 0) };
+  }
+
+  inventoryForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (storing) return;
+    const data = new FormData(inventoryForm);
+    const { mode, id, initialOnHand } = inventoryDraft;
+    const adjust = mode === "stock";
+    let details;
+    if (!adjust) {
+      const name = data.get("name").trim();
+      const unitCost = Ledger.parseCents(data.get("unitCost"));
+      const unitPrice = Ledger.parseCents(data.get("unitPrice"));
+      const reorderLevel = stockInput(data, "reorderLevel");
+      const opening = id ? 0 : stockInput(data, "stock");
+      if (!name) return inventoryFormError("Enter a product name.");
+      if (![unitCost, unitPrice, reorderLevel, opening].every(Number.isSafeInteger)) {
+        return inventoryFormError("Check the prices and enter whole numbers for stock quantities.");
+      }
+      details = { name, unitCost, unitPrice, reorderLevel, stockReceived: opening };
+    }
+    storing = true;
+    try {
+      await updateLedger(latest => {
+        if (!id) return { products: [...latest.products, { ...details, id: newId() }] };
+        const item = latest.products.find(product => product.id === id);
+        if (!item) throw new LedgerChangeError("This product is no longer in inventory.");
+        const next = adjust ? nextStock(item, latest.records, data, initialOnHand)
+          : { ...item, ...details, stockReceived: item.stockReceived };
+        return { products: latest.products.map(product => product.id === id ? next : product) };
+      });
+      inventoryDialog.close();
+      render();
+      flash(adjust ? "Stock updated." : "Product saved.");
+    } catch (error) {
+      inventoryFormError(error instanceof LedgerChangeError ? error.message : "Couldn’t save inventory. Check this browser’s storage settings.");
     } finally {
       storing = false;
     }
@@ -519,7 +844,7 @@
     const id = deleteId;
     storing = true;
     try {
-      await updateRecords(existing => existing.filter(record => record.id !== id));
+      await updateLedger(latest => ({ records: latest.records.filter(record => record.id !== id) }));
       confirmDialog.close();
       render();
       flash("Transaction deleted.");
@@ -535,7 +860,7 @@
     if (storing) return;
     storing = true;
     try {
-      await updateRecords(existing => existing);
+      await updateLedger(() => ({}));
       render();
       flash("Ready for your first sale or expense.");
     } catch {
@@ -574,6 +899,14 @@
     if (command === "close") button.closest("dialog").close();
     if (command === "start") startTracking();
     if (command === "export") downloadCsv();
+    if (command === "new-product") openInventoryForm("new");
+    if (["edit-product", "adjust-stock", "sell-product"].includes(command)) {
+      const product = stockItems().find(item => item.id === id);
+      if (!product) return;
+      if (command === "edit-product") openInventoryForm("edit", product);
+      if (command === "adjust-stock") openInventoryForm("stock", product);
+      if (command === "sell-product") openTransaction("sale", undefined, { productId: id });
+    }
     if (command === "record-calculation") {
       const form = byId("calc-form");
       if (form.reportValidity() && saleValues(form)) openTransaction("sale", undefined, calculator);
@@ -584,7 +917,8 @@
       if (command === "edit") openTransaction(found.type, found);
       if (command === "delete") {
         deleteId = found.id;
-        byId("delete-description").textContent = `“${found.name}” will be removed from your totals.`;
+        const stockMessage = found.productId ? " The sold units will return to inventory." : "";
+        byId("delete-description").textContent = `“${found.name}” will be removed from your totals.${stockMessage}`;
         confirmDialog.showModal();
       }
     }
@@ -599,12 +933,29 @@
       typeFilter = event.target.value;
       renderTransactionResults();
     }
+    if (event.target.id === "expense-category") {
+      expenseFilter.category = event.target.value;
+      renderExpenseResults();
+    }
+    if (event.target.id === "inventory-status") {
+      inventoryFilter.status = event.target.value;
+      renderInventoryResults();
+    }
+    if (event.target.form === saleForm && event.target.name === "productId") selectSaleProduct();
   });
 
   document.addEventListener("input", event => {
     if (event.target.id === "search") {
       query = event.target.value;
       renderTransactionResults();
+    }
+    if (event.target.id === "expense-search") {
+      expenseFilter.query = event.target.value;
+      renderExpenseResults();
+    }
+    if (event.target.id === "inventory-search") {
+      inventoryFilter.query = event.target.value;
+      renderInventoryResults();
     }
     if (event.target.form === saleForm) salePreview();
     if (event.target.form?.id === "calc-form") calculate();
@@ -621,6 +972,7 @@
     if (event.key === storageKey || event.key === null) {
       loadLedger();
       render();
+      if (saleDialog.open) salePreview();
     }
   });
 
