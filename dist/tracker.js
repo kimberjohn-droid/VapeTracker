@@ -193,8 +193,8 @@
   function metrics(total) {
     return `<section class="metrics" aria-label="Financial totals">
       ${metric("Sales income", money(total.income), "sale", saleCount(total.sales))}
-      ${metric("Product costs", money(total.productCost), "package", "Cost of items sold", "blue")}
-      ${metric("Expenses", money(total.expenses), "expense", "Operating expenses and sale fees", "amber")}
+      ${metric("Product costs", money(total.productCost), "package", "Cost of items sold")}
+      ${metric("Expenses", money(total.expenses), "expense", "Operating expenses and sale fees")}
       ${metric("Net profit", money(total.net), "profit", total.margin === null ? "After costs and expenses" : `${percent(total.margin)} net margin`, "featured")}
     </section>`;
   }
@@ -317,21 +317,23 @@
     const right = width - 7;
     const slot = (right - left) / groups.length;
     const barWidth = Math.max(3, Math.min(28, (slot - 9) / 3));
+    const palette = getComputedStyle(chart);
+    const gridColor = palette.getPropertyValue("--line").trim();
+    const labelColor = palette.getPropertyValue("--muted").trim();
+    const incomeColor = palette.getPropertyValue("--income-bar").trim();
+    const costsColor = palette.getPropertyValue("--costs-bar").trim();
     context.font = '12px "Segoe UI", sans-serif';
     context.textBaseline = "middle";
     for (let level = 0; level <= 4; level += 1) {
       const y = Math.round(base - level * chartHeight / 4) + 0.5;
-      context.strokeStyle = "#2c2f40";
+      context.strokeStyle = gridColor;
       context.beginPath();
       context.moveTo(left, y);
       context.lineTo(right, y);
       context.stroke();
-      context.fillStyle = "#a7a9bd";
+      context.fillStyle = labelColor;
       context.fillText(`₱${compact.format(level * tick)}`, 0, y);
     }
-    const gradient = context.createLinearGradient(0, top, 0, base);
-    gradient.addColorStop(0, "#b597ff");
-    gradient.addColorStop(1, "#7759eb");
     function bar(x, amount, color) {
       if (!amount) return;
       const size = Math.max(2, amount / (tick * 400) * chartHeight);
@@ -343,9 +345,9 @@
     context.textAlign = "center";
     groups.forEach((group, index) => {
       const center = left + slot * (index + 0.5);
-      bar(center - barWidth - 2, group.income, gradient);
-      bar(center + 2, group.costs, "#545d86");
-      context.fillStyle = "#a7a9bd";
+      bar(center - barWidth - 2, group.income, incomeColor);
+      bar(center + 2, group.costs, costsColor);
+      context.fillStyle = labelColor;
       context.fillText(Ledger.prettyDate(group.start, true), center, height - 9, slot - 2);
     });
   }
@@ -422,8 +424,8 @@
       .map(([category, amount]) => line(expenseCategories[category], money(amount))).join("");
     content.innerHTML = `<section class="metrics three" aria-label="Expense totals">
       ${metric("Total expenses", money(operating + fees), "expense", "Operating expenses and sale fees", "featured")}
-      ${metric("Operating expenses", money(operating), "store", "Expenses you recorded", "blue")}
-      ${metric("Sale fees", money(fees), "sale", "Other costs recorded with sales", "amber")}
+      ${metric("Operating expenses", money(operating), "store", "Expenses you recorded")}
+      ${metric("Sale fees", money(fees), "sale", "Other costs recorded with sales")}
     </section>
     <div class="dashboard-grid expenses-grid">
       <section class="panel standalone-table">
@@ -494,9 +496,9 @@
     const out = items.filter(product => stockStatus(product) === "out").length;
     const low = items.filter(product => stockStatus(product) === "low").length;
     content.innerHTML = `<section class="metrics three" aria-label="Inventory totals">
-      ${metric("Products", items.length.toLocaleString("en-PH"), "package", "Tracked products", "blue")}
+      ${metric("Products", items.length.toLocaleString("en-PH"), "package", "Tracked products")}
       ${metric("Units on hand", units.toLocaleString("en-PH"), "store", "Across all products")}
-      ${metric("Need restocking", (out + low).toLocaleString("en-PH"), "info", `${out} out of stock · ${low} low`, "amber")}
+      ${metric("Need restocking", (out + low).toLocaleString("en-PH"), "info", `${out} out of stock · ${low} low`)}
     </section>
     <section class="panel standalone-table">
       <div class="panel-header"><div><h2>Product inventory</h2><p id="inventory-count" aria-live="polite"></p></div></div>
