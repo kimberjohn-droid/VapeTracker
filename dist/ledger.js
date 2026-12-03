@@ -147,29 +147,6 @@ const Ledger = (() => {
     return series;
   }
 
-  function sampleRecords(end = today()) {
-    const categories = { "Packaging supplies": "supplies", "Local delivery": "delivery", "Shop utilities": "utilities" };
-    const sample = [
-      [6, "Pod starter kit", 3, 590, 330, 45],
-      [5, "Refill pack", 5, 250, 135, 0],
-      [5, "Packaging supplies", 390],
-      [4, "Replacement coils", 8, 260, 130, 0],
-      [3, "Pod starter kit", 4, 620, 350, 40],
-      [3, "Local delivery", 180],
-      [2, "Disposable device", 8, 490, 275, 75],
-      [2, "Refill pack", 4, 285, 160, 0],
-      [1, "Replacement coils", 6, 295, 140, 0],
-      [1, "Shop utilities", 560],
-      [0, "Disposable device", 6, 520, 290, 70],
-      [0, "Refill pack", 5, 260, 145, 0]
-    ];
-    return sample.map(([offset, name, quantity, price, cost, fees], index) => {
-      const details = { id: `sample-${index}`, date: offsetDay(end, -offset), name };
-      if (price === undefined) return { ...details, type: "expense", amount: quantity * 100, category: categories[name] };
-      return { ...details, type: "sale", quantity, unitPrice: price * 100, unitCost: cost * 100, fees: fees * 100 };
-    });
-  }
-
   function csv(records) {
     const quote = value => `"${String(value).replaceAll('"', '""')}"`;
     const decimal = cents => (cents / 100).toFixed(2);
@@ -184,6 +161,6 @@ const Ledger = (() => {
 
   return {
     today, offsetDay, prettyDate, money, percent, parseCents, saleAmounts, recordAmounts, totals,
-    bounds, inRange, buckets, sampleRecords, csv, expenseCategories, expenseCategory, quantitiesSold, stockOnHand
+    bounds, inRange, buckets, csv, expenseCategories, expenseCategory, quantitiesSold, stockOnHand
   };
 })();

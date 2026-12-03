@@ -84,7 +84,7 @@
 
   function readLedger() {
     const value = JSON.parse(localStorage.getItem(storageKey));
-    if (value === null) return null;
+    if (value === null) return { records: [], products: [] };
     if (!Array.isArray(value.records) || (value.products !== undefined && !Array.isArray(value.products))) {
       throw new Error("Invalid ledger");
     }
@@ -104,7 +104,7 @@
 
   async function updateLedger(change) {
     const update = () => {
-      const latest = readLedger() ?? { records: [], products: [] };
+      const latest = readLedger();
       const next = { ...latest, ...change(latest) };
       localStorage.setItem(storageKey, JSON.stringify(next));
       ledger = next;
@@ -126,7 +126,7 @@
   }
 
   function records() {
-    return ledger === null ? Ledger.sampleRecords() : ledger?.records ?? [];
+    return ledger?.records ?? [];
   }
 
   function stockItems(excludeSaleId) {
@@ -237,7 +237,6 @@
 
   function transactionTable(entries, full = false) {
     if (!entries.length) return emptyTable(full && (query !== "" || typeFilter !== "all"));
-    const showActions = full && ledger !== null;
     const rows = entries.map(record => {
       const expense = record.type === "expense";
       const label = expense ? "Expense" : "Sale";
@@ -253,11 +252,11 @@
         <td><span class="pill ${record.type}">${label}</span></td>
         <td class="number">${money(cash)}</td>
         <td class="number ${tone(amounts.net)}">${money(amounts.net)}</td>
-        ${showActions ? transactionActions(record) : ""}
+        ${full ? transactionActions(record) : ""}
       </tr>`;
     }).join("");
     return `<div class="table-scroll" role="region" aria-label="Transaction table" tabindex="0"><table>
-      <thead><tr><th scope="col">Description</th><th scope="col">Date</th><th scope="col">Type</th><th scope="col" class="number">Amount</th><th scope="col" class="number">Profit impact</th>${showActions ? '<th scope="col" class="number">Actions</th>' : ""}</tr></thead>
+      <thead><tr><th scope="col">Description</th><th scope="col">Date</th><th scope="col">Type</th><th scope="col" class="number">Amount</th><th scope="col" class="number">Profit impact</th>${full ? '<th scope="col" class="number">Actions</th>' : ""}</tr></thead>
       <tbody>${rows}</tbody>
     </table></div>`;
   }
@@ -384,21 +383,23 @@
       && (expenseFilter.category === "all" || expenseCategory(record) === expenseFilter.category)
     ));
     const results = byId("expense-results");
-    const showActions = ledger !== null;
     if (matches.length) {
       const rows = matches.map(record => `<tr>
         <td><div class="name-cell"><span class="transaction-icon expense">${icon("expense")}</span><strong title="${escape(record.name)}">${escape(record.name)}</strong></div></td>
         <td data-label="Category">${expenseCategories[expenseCategory(record)]}</td>
         <td data-label="Date">${Ledger.prettyDate(record.date)}</td>
         <td class="number" data-label="Amount">${money(record.amount)}</td>
-        ${showActions ? transactionActions(record) : ""}
+        ${transactionActions(record)}
       </tr>`).join("");
       results.innerHTML = `<div class="table-scroll" role="region" aria-label="Expense table" tabindex="0"><table>
-        <thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Date</th><th scope="col" class="number">Amount</th>${showActions ? '<th scope="col" class="number">Actions</th>' : ""}</tr></thead>
+        <thead><tr><th scope="col">Description</th><th scope="col">Category</th><th scope="col">Date</th><th scope="col" class="number">Amount</th><th scope="col" class="number">Actions</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>`;
     } else {
-      results.innerHTML = '<div class="empty"><strong>No matching expenses</strong><p>Change your filters or add an expense.</p></div>';
+      const filtered = search !== "" || expenseFilter.category !== "all";
+      results.innerHTML = filtered
+        ? '<div class="empty"><strong>No matching expenses</strong><p>Try another search or category.</p></div>'
+        : '<div class="empty"><strong>No expenses in this period</strong><p>Add an expense to start tracking your costs.</p></div>';
     }
     byId("expense-count").textContent = `${matches.length} ${matches.length === 1 ? "expense" : "expenses"}`;
     hydrateIcons(results);
@@ -606,7 +607,6 @@
       else link.removeAttribute("aria-current");
     }
     const hasPeriod = page !== "calculator" && page !== "inventory";
-    byId("demo-banner").hidden = ledger !== null || !hasPeriod;
     const actions = hasPeriod ? rangeSelector() : "";
     const addExpense = action("Add expense", "expense", "expense");
     const extra = {
@@ -856,29 +856,14 @@
     }
   });
 
-  async function startTracking() {
-    if (storing) return;
-    storing = true;
-    try {
-      await updateLedger(() => ({}));
-      render();
-      flash("Ready for your first sale or expense.");
-    } catch {
-      flash("Couldn’t start tracking. Check this browser’s storage settings.");
-    } finally {
-      storing = false;
-    }
-  }
-
   function downloadCsv() {
     const entries = sorted(selectedPeriod().entries);
     if (!entries.length) return flash("There are no transactions to export in this period.");
-    const prefix = ledger === null ? "vape-tracker-sample" : "vape-tracker";
     const file = new Blob(["\uFEFF", Ledger.csv(entries)], { type: "text/csv;charset=utf-8" });
     const href = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.href = href;
-    link.download = `${prefix}-${range}-${Ledger.today()}.csv`;
+    link.download = `vape-tracker-${range}-${Ledger.today()}.csv`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -897,7 +882,6 @@
     const { action: command, id } = button.dataset;
     if (command === "sale" || command === "expense") openTransaction(command);
     if (command === "close") button.closest("dialog").close();
-    if (command === "start") startTracking();
     if (command === "export") downloadCsv();
     if (command === "new-product") openInventoryForm("new");
     if (["edit-product", "adjust-stock", "sell-product"].includes(command)) {
